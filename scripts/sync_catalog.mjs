@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
- * Syncs the Shell Shockers item catalog from https://shellshock.io/js/shellshock.js,
- * asset manifest hashes from https://shellshock.io/rust/assets/manifest.json,
- * custom item sound timestamps from https://shellshock.io/sound/sounds.json,
- * and pre-matched inventory angle/lighting presets, then encrypts into data/catalog.enc.json.
+ * Syncs the Shell Shockers item catalog, live maps, mirror domains,
+ * asset manifest hashes, custom item sound timestamps, and pre-matched
+ * inventory angle/lighting presets, then encrypts into data/catalog.enc.json.
  *
  * Zero external dependencies — requires Node.js 18+.
  * Usage: CATALOG_PASSWORD="your-password" node scripts/sync_catalog.mjs
@@ -22,8 +21,10 @@ const DATA_DIR = path.join(ROOT_DIR, "data");
 const SHELLSHOCK_JS_URL = "https://shellshock.io/js/shellshock.js";
 const MANIFEST_URL = "https://shellshock.io/rust/assets/manifest.json";
 const SOUNDS_JSON_URL = "https://shellshock.io/sound/sounds.json";
+const PROXY_LIST_URL = "https://shellshock.io/unblocked/json/proxy-list.json";
 const PRESETS_URL = "https://raw.githubusercontent.com/Buckdude/user-ids/refs/heads/main/skin";
 const USER_AGENT =
+  process.env.SYNC_USER_AGENT ||
   "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
 
 const PRESET_FIELDS = [
@@ -83,6 +84,36 @@ function sanitizePresets(rawText) {
   return result;
 }
 
+function extractBalancedArray(js, startIndex) {
+  let depth = 0;
+  let inStr = null;
+  let esc = false;
+  for (let i = startIndex; i < js.length; i++) {
+    const ch = js[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (ch === "\\") {
+        esc = true;
+      } else if (ch === inStr) {
+        inStr = null;
+      }
+    } else {
+      if (ch === '"' || ch === "'" || ch === "`") {
+        inStr = ch;
+      } else if (ch === "[") {
+        depth++;
+      } else if (ch === "]") {
+        depth--;
+        if (depth === 0) {
+          return js.slice(startIndex, i + 1);
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function extractCatalogArraySource(js) {
   const anchorRegex = /\[\{id:\d+,name:"[^"]+",price:/g;
   let match;
@@ -92,35 +123,44 @@ function extractCatalogArraySource(js) {
     if (!sample.includes("item_type_id") || !sample.includes("item_data")) {
       continue;
     }
-
-    let depth = 0;
-    let inStr = null;
-    let esc = false;
-    for (let i = start; i < js.length; i++) {
-      const ch = js[i];
-      if (inStr) {
-        if (esc) {
-          esc = false;
-        } else if (ch === "\\") {
-          esc = true;
-        } else if (ch === inStr) {
-          inStr = null;
-        }
-      } else {
-        if (ch === '"' || ch === "'" || ch === "`") {
-          inStr = ch;
-        } else if (ch === "[") {
-          depth++;
-        } else if (ch === "]") {
-          depth--;
-          if (depth === 0) {
-            return js.slice(start, i + 1);
-          }
-        }
-      }
-    }
+    const extracted = extractBalancedArray(js, start);
+    if (extracted) return extracted;
   }
   throw new Error("Could not locate the item catalog array in shellshock.js");
+}
+
+function extractMapsFromJs(js) {
+  const anchorRegex = /\[\{filename:"[A-Za-z0-9_-]+",hash:"[^"]+",name:"[^"]+",modes:\{/g;
+  let match;
+  while ((match = anchorRegex.exec(js)) !== null) {
+    const extracted = extractBalancedArray(js, match.index);
+    if (!extracted) continue;
+    try {
+      const rawMaps = vm.runInNewContext(`(${extracted})`, Object.create(null), {
+        timeout: 3000,
+      });
+      if (Array.isArray(rawMaps) && rawMaps.length > 10) {
+        return rawMaps
+          .map((m) => ({
+            filename: String(m.filename || ""),
+            name: String(m.name || m.filename || ""),
+            hash: m.hash ? String(m.hash) : null,
+            availability: String(m.availability || "private"),
+            numPlayers: m.numPlayers ? String(m.numPlayers) : null,
+            modes: m.modes && typeof m.modes === "object"
+              ? Object.entries(m.modes)
+                  .filter(([, enabled]) => Boolean(enabled))
+                  .map(([mode]) => mode)
+              : [],
+          }))
+          .filter((m) => m.filename)
+          .sort((a, b) => a.name.localeCompare(b.name));
+      }
+    } catch {
+      // keep searching
+    }
+  }
+  return [];
 }
 
 function resolveItemSounds(meshName, extraData, spritemap, lowerSpriteMap) {
@@ -295,6 +335,18 @@ async function main() {
     console.warn(`Warning: could not fetch sounds.json (${err.message}); continuing without sound map.`);
   }
 
+  let proxies = [];
+  try {
+    console.log(`Fetching ${PROXY_LIST_URL}...`);
+    const rawProxies = JSON.parse(await fetchText(PROXY_LIST_URL));
+    if (Array.isArray(rawProxies)) {
+      proxies = [...new Set(rawProxies.map((d) => String(d).trim().toLowerCase()).filter((d) => d && d !== "shellshock.io"))].sort();
+      console.log(`Loaded ${proxies.length} alternate mirror domains`);
+    }
+  } catch (err) {
+    console.warn(`Warning: could not fetch proxy-list.json (${err.message}); continuing without live mirror list.`);
+  }
+
   let presets = {};
   try {
     console.log(`Fetching matched angle presets from ${PRESETS_URL}...`);
@@ -317,6 +369,9 @@ async function main() {
     .map((raw) => normalizeItem(raw, manifestFiles, spritemap, lowerSpriteMap))
     .sort((a, b) => a.id - b.id);
 
+  const maps = extractMapsFromJs(jsSource);
+  console.log(`Extracted ${maps.length} maps from shellshock.js.`);
+
   const itemsWithSounds = items.filter((it) => Array.isArray(it.sounds) && it.sounds.length > 0).length;
   console.log(`Matched custom sounds for ${itemsWithSounds} items.`);
 
@@ -338,8 +393,10 @@ async function main() {
       const existingPayload = JSON.parse(decryptString(existingEnv, password));
       const sameItems = JSON.stringify(existingPayload.items) === JSON.stringify(items);
       const samePresets = JSON.stringify(existingPayload.presets || {}) === JSON.stringify(presets);
-      if (sameItems && samePresets) {
-        console.log(`Catalog & presets unchanged (${items.length} items, ${Object.keys(presets).length} presets). Skipping.`);
+      const sameMaps = JSON.stringify(existingPayload.maps || []) === JSON.stringify(maps);
+      const sameProxies = JSON.stringify(existingPayload.proxies || []) === JSON.stringify(proxies);
+      if (sameItems && samePresets && sameMaps && sameProxies) {
+        console.log(`Catalog, maps & mirrors unchanged (${items.length} items, ${maps.length} maps, ${proxies.length} mirrors). Skipping.`);
         return;
       }
     } catch {
@@ -354,6 +411,8 @@ async function main() {
       manifestUrl: MANIFEST_URL,
       manifestVersion,
       totalItems: items.length,
+      totalMaps: maps.length,
+      totalProxies: proxies.length,
       presetCount: Object.keys(presets).length,
       itemsWithSounds,
       countsByType: byType,
@@ -361,13 +420,15 @@ async function main() {
       countsByUnlock: byUnlock,
     },
     presets,
+    maps,
+    proxies,
     items,
   };
 
   const encrypted = encryptString(JSON.stringify(payload), password);
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(encrypted, null, 2) + "\n", "utf8");
-  console.log(`Encrypted ${items.length} items (${itemsWithSounds} with sounds) + ${Object.keys(presets).length} presets -> data/catalog.enc.json`);
+  console.log(`Encrypted ${items.length} items, ${maps.length} maps, ${proxies.length} mirrors -> data/catalog.enc.json`);
 }
 
 main().catch((err) => {

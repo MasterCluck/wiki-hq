@@ -19,7 +19,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Sync and encrypt catalog from shellshock.io/js/shellshock.js
         env:
@@ -30,13 +30,6 @@ jobs:
             exit 1
           fi
           node scripts/sync_catalog.mjs
-
-      - name: Update Data:ItemData.json on Fandom Wiki
-        env:
-          CATALOG_PASSWORD: ${{ secrets.CATALOG_PASSWORD }}
-          FANDOM_BOT_USER: ${{ secrets.FANDOM_BOT_USER }}
-          FANDOM_BOT_PASSWORD: ${{ secrets.FANDOM_BOT_PASSWORD }}
-        run: node scripts/update_fandom.mjs
 
       - name: Commit updated encrypted catalog if changed
         run: |
@@ -49,3 +42,10 @@ jobs:
           git add data/catalog.enc.json
           git commit -m "Auto-update encrypted Shell Shockers catalog"
           git push
+
+      - name: Update Data:ItemData.json on Fandom Wiki
+        env:
+          CATALOG_PASSWORD: ${{ secrets.CATALOG_PASSWORD }}
+          FANDOM_BOT_USER: ${{ secrets.FANDOM_BOT_USER }}
+          FANDOM_BOT_PASSWORD: ${{ secrets.FANDOM_BOT_PASSWORD }}
+        run: node scripts/update_fandom.mjs

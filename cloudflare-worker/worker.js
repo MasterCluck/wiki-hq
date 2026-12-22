@@ -1,16 +1,13 @@
 /**
- * Optional free Cloudflare Worker CORS proxy for GitHub Pages.
- * Allows instant 3D .glb previews/downloads and lossless stamp PNG exports.
- *
- * Deploy at https://workers.cloudflare.com, then paste:
- *   https://<your-worker>.<your-subdomain>.workers.dev/?url=
- * into "⚙ Proxy Settings" inside the unlocked app.
+ * Cloudflare Worker CORS proxy for Shell Shockers Wiki Staff Lookup.
+ * Enables 3D .glb previews/downloads, stamp PNG exports, and item .mp3 sound extraction.
  */
 
 const ALLOWED_PREFIXES = [
   "https://shellshock.io/rust/assets/items/",
   "https://shellshock.io/rust/assets/models/",
   "https://shellshock.io/img/stamps/",
+  "https://shellshock.io/sound/",
 ];
 
 export default {
