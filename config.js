@@ -1,3 +1,2 @@
-// Paste your Cloudflare Worker URL here once you deploy cloudflare-worker/worker.js
-// Example: "https://wiki-hq-proxy.your-subdomain.workers.dev/?url="
+// Cloudflare Worker proxy URL for shellshock.io 3D models & stamp assets.
 export const WORKER_PROXY_URL = "https://shellshock-wiki-proxy.quackshotyt.workers.dev/";

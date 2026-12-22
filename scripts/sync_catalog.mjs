@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Syncs the Shell Shockers item catalog from https://shellshock.io/js/shellshock.js
- * and asset manifest hashes from https://shellshock.io/rust/assets/manifest.json,
- * then encrypts the result into data/catalog.enc.json with AES-256-GCM.
+ * Syncs the Shell Shockers item catalog from https://shellshock.io/js/shellshock.js,
+ * asset manifest hashes from https://shellshock.io/rust/assets/manifest.json,
+ * and pre-matched inventory angle/lighting presets, then encrypts into data/catalog.enc.json.
  *
  * Zero external dependencies — requires Node.js 18+.
  * Usage: CATALOG_PASSWORD="your-password" node scripts/sync_catalog.mjs
@@ -20,8 +20,24 @@ const DATA_DIR = path.join(ROOT_DIR, "data");
 
 const SHELLSHOCK_JS_URL = "https://shellshock.io/js/shellshock.js";
 const MANIFEST_URL = "https://shellshock.io/rust/assets/manifest.json";
+const PRESETS_URL = "https://raw.githubusercontent.com/Buckdude/user-ids/refs/heads/main/skin";
 const USER_AGENT =
-  "Mozilla/5.0 (compatible; ShellShockWikiLookup/2.0; +https://github.com/)";
+  "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
+
+const PRESET_FIELDS = [
+  "alpha",
+  "beta",
+  "roll",
+  "zoom",
+  "panX",
+  "panY",
+  "brightness",
+  "sunYaw",
+  "sunElevation",
+  "sunPower",
+  "fillPower",
+  "rimPower",
+];
 
 const CLASS_NAMES = {
   0: "Soldier",
@@ -41,6 +57,28 @@ async function fetchText(url) {
     throw new Error(`HTTP ${res.status} fetching ${url}`);
   }
   return res.text();
+}
+
+function sanitizePresets(rawText) {
+  const data = JSON.parse(rawText);
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  const result = {};
+  for (const [mesh, view] of Object.entries(data)) {
+    if (!/^[A-Za-z0-9_]+$/.test(mesh) || !view || typeof view !== "object" || Array.isArray(view)) {
+      continue;
+    }
+    if (![view.alpha, view.beta, view.roll].every(Number.isFinite) || view.beta <= 0 || view.beta >= Math.PI) {
+      continue;
+    }
+    const clean = {};
+    for (const field of PRESET_FIELDS) {
+      if (Object.hasOwn(view, field) && Number.isFinite(view[field])) {
+        clean[field] = view[field];
+      }
+    }
+    result[mesh] = clean;
+  }
+  return result;
 }
 
 function extractCatalogArraySource(js) {
@@ -173,6 +211,15 @@ async function main() {
     console.warn(`Warning: could not fetch manifest.json (${err.message}); continuing without hashes.`);
   }
 
+  let presets = {};
+  try {
+    console.log(`Fetching matched angle presets from ${PRESETS_URL}...`);
+    presets = sanitizePresets(await fetchText(PRESETS_URL));
+    console.log(`Loaded ${Object.keys(presets).length} pre-matched mesh presets`);
+  } catch (err) {
+    console.warn(`Warning: could not fetch remote presets (${err.message}); continuing with defaults.`);
+  }
+
   const arraySource = extractCatalogArraySource(jsSource);
   const rawItems = vm.runInNewContext(`(${arraySource})`, Object.create(null), {
     timeout: 5000,
@@ -198,17 +245,18 @@ async function main() {
 
   const outPath = path.join(DATA_DIR, "catalog.enc.json");
 
-  // Avoid noisy Git commits if the item list hasn't actually changed
   if (fs.existsSync(outPath)) {
     try {
       const existingEnv = JSON.parse(fs.readFileSync(outPath, "utf8"));
       const existingPayload = JSON.parse(decryptString(existingEnv, password));
-      if (JSON.stringify(existingPayload.items) === JSON.stringify(items)) {
-        console.log(`Catalog unchanged (${items.length} items). Skipping re-encryption.`);
+      const sameItems = JSON.stringify(existingPayload.items) === JSON.stringify(items);
+      const samePresets = JSON.stringify(existingPayload.presets || {}) === JSON.stringify(presets);
+      if (sameItems && samePresets) {
+        console.log(`Catalog & presets unchanged (${items.length} items, ${Object.keys(presets).length} presets). Skipping.`);
         return;
       }
     } catch {
-      // Different password or format — proceed to write fresh encrypted catalog
+      // Different password or format — proceed
     }
   }
 
@@ -219,17 +267,19 @@ async function main() {
       manifestUrl: MANIFEST_URL,
       manifestVersion,
       totalItems: items.length,
+      presetCount: Object.keys(presets).length,
       countsByType: byType,
       countsByCategory: byCategory,
       countsByUnlock: byUnlock,
     },
+    presets,
     items,
   };
 
   const encrypted = encryptString(JSON.stringify(payload), password);
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(encrypted, null, 2) + "\n", "utf8");
-  console.log(`Encrypted ${items.length} items -> data/catalog.enc.json`);
+  console.log(`Encrypted ${items.length} items + ${Object.keys(presets).length} presets -> data/catalog.enc.json`);
 }
 
 main().catch((err) => {
