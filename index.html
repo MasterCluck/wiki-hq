@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Shell Shockers Wiki — Item Lookup (Locked)</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Encrypted Lock Gate (App UI & Catalog are AES-256-GCM encrypted until unlocked) -->
+  <div id="lockScreen" class="lock-screen">
+    <div class="lock-card">
+      <div class="lock-icon" aria-hidden="true">🔐</div>
+      <h1>Shell Shockers Wiki</h1>
+      <p class="lock-subtitle">Item Lookup &amp; Asset Downloader</p>
+      <p class="lock-desc">
+        This tool and its item database are encrypted with <strong>AES-256-GCM</strong>
+        (PBKDF2-SHA256, 600,000 iterations). Enter the staff password to decrypt in memory.
+      </p>
+
+      <form id="unlockForm" class="lock-form" autocomplete="off">
+        <div class="pwd-wrap">
+          <input
+            id="passwordInput"
+            type="password"
+            placeholder="Enter staff password"
+            required
+            autofocus
+            autocomplete="current-password"
+          />
+          <button type="button" id="togglePwdBtn" class="pwd-toggle" title="Show or hide password" aria-label="Show or hide password">👁</button>
+        </div>
+
+        <label class="checkbox-group lock-remember">
+          <input type="checkbox" id="rememberTabCheck" checked />
+          <span>Keep unlocked in this browser tab</span>
+        </label>
+
+        <button type="submit" id="unlockBtn" class="btn btn-primary lock-submit">
+          Unlock Vault
+        </button>
+
+        <div id="lockError" class="lock-error hidden" role="alert"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Decrypted application mounts here -->
+  <div id="appRoot" class="hidden"></div>
+
+  <script type="module" src="lock.js"></script>
+</body>
+</html>
