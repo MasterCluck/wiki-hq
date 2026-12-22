@@ -3,7 +3,7 @@
  * Automatically updates https://shellshockers.fandom.com/wiki/Data:ItemData.json
  * from the encrypted catalog (data/catalog.enc.json) using a Fandom BotPassword.
  *
- * Zero external dependencies — requires Node.js 18+ (Node 20 in GitHub Actions).
+ * Zero external dependencies — requires Node.js 18+.
  *
  * Environment variables:
  *   CATALOG_PASSWORD      Required to decrypt data/catalog.enc.json
@@ -24,10 +24,10 @@ const ROOT_DIR = path.resolve(__dirname, "..");
 const CATALOG_PATH = path.join(ROOT_DIR, "data", "catalog.enc.json");
 
 const FANDOM_API = "https://shellshockers.fandom.com/api.php";
-const FANDOM_RAW_URL = "https://shellshockers.fandom.com/wiki/Data:ItemData.json?action=raw";
 const PAGE_TITLE = "Data:ItemData.json";
 const USER_AGENT =
-  "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
+  process.env.FANDOM_USER_AGENT ||
+  "ShellShockWikiHQBot/1.0 (https://shellshockers.fandom.com/wiki/Data:ItemData.json)";
 
 const isDryRun = process.argv.includes("--dry-run");
 
@@ -81,7 +81,7 @@ function diffItemMaps(oldMap, newMap) {
     if (!Object.hasOwn(oldMap, k)) {
       added.push(`${k} (#${v})`);
     } else if (String(oldMap[k]) !== String(v)) {
-      changed.push(`${k} (#${oldMap[k]} → #${v})`);
+      changed.push(`${k} (#${oldMap[k]} -> #${v})`);
     }
   }
   const removed = [];
@@ -98,6 +98,7 @@ async function apiGet(jar, params) {
   const res = await fetch(url, {
     headers: {
       "User-Agent": USER_AGENT,
+      Accept: "application/json",
       ...(jar.cookies.size ? { Cookie: jar.header() } : {}),
     },
   });
@@ -112,6 +113,7 @@ async function apiPost(jar, params) {
     method: "POST",
     headers: {
       "User-Agent": USER_AGENT,
+      Accept: "application/json",
       "Content-Type": "application/x-www-form-urlencoded",
       ...(jar.cookies.size ? { Cookie: jar.header() } : {}),
     },
@@ -120,6 +122,26 @@ async function apiPost(jar, params) {
   jar.storeFromResponse(res);
   if (!res.ok) throw new Error(`POST ${FANDOM_API} failed: HTTP ${res.status}`);
   return res.json();
+}
+
+async function fetchCurrentPageText(jar) {
+  const res = await apiGet(jar, {
+    action: "query",
+    prop: "revisions",
+    titles: PAGE_TITLE,
+    rvprop: "content",
+    rvslots: "main",
+    formatversion: "2",
+  });
+  const page = res?.query?.pages?.[0];
+  if (!page || page.missing) {
+    throw new Error(`Page ${PAGE_TITLE} does not exist on Fandom.`);
+  }
+  const content = page?.revisions?.[0]?.slots?.main?.content;
+  if (typeof content !== "string") {
+    throw new Error(`Could not read content of ${PAGE_TITLE} from MediaWiki API.`);
+  }
+  return content;
 }
 
 async function main() {
@@ -143,15 +165,34 @@ async function main() {
   const { map: newMap, text: newText } = buildItemDataJson(catalog.items);
   console.log(`Built ItemData.json with ${Object.keys(newMap).length} entries from catalog.`);
 
-  // 2. Fetch current live Data:ItemData.json
-  const rawRes = await fetch(FANDOM_RAW_URL, {
-    headers: { "User-Agent": USER_AGENT },
-    cache: "no-store",
-  });
-  if (!rawRes.ok) {
-    throw new Error(`Failed to fetch current ${PAGE_TITLE}: HTTP ${rawRes.status}`);
+  const jar = new CookieJar();
+
+  // 2. Log in to Fandom via MediaWiki BotPassword API first (when not dry-run)
+  if (!isDryRun) {
+    const loginTokenRes = await apiGet(jar, {
+      action: "query",
+      meta: "tokens",
+      type: "login",
+    });
+    const loginToken = loginTokenRes?.query?.tokens?.logintoken;
+    if (!loginToken) {
+      throw new Error("Could not obtain Fandom login token.");
+    }
+
+    const loginRes = await apiPost(jar, {
+      action: "login",
+      lgname: botUser,
+      lgpassword: botPass,
+      lgtoken: loginToken,
+    });
+    if (loginRes?.login?.result !== "Success") {
+      throw new Error(`Fandom login failed: ${loginRes?.login?.result || JSON.stringify(loginRes)}`);
+    }
+    console.log(`Logged in to Fandom as ${loginRes.login.lgusername}.`);
   }
-  const oldText = await rawRes.text();
+
+  // 3. Fetch current live Data:ItemData.json via MediaWiki API
+  const oldText = await fetchCurrentPageText(jar);
   const oldMap = JSON.parse(oldText);
 
   const { added, changed, removed } = diffItemMaps(oldMap, newMap);
@@ -176,29 +217,6 @@ async function main() {
     return;
   }
 
-  // 3. Log in to Fandom via MediaWiki BotPassword API
-  const jar = new CookieJar();
-  const loginTokenRes = await apiGet(jar, {
-    action: "query",
-    meta: "tokens",
-    type: "login",
-  });
-  const loginToken = loginTokenRes?.query?.tokens?.logintoken;
-  if (!loginToken) {
-    throw new Error("Could not obtain Fandom login token.");
-  }
-
-  const loginRes = await apiPost(jar, {
-    action: "login",
-    lgname: botUser,
-    lgpassword: botPass,
-    lgtoken: loginToken,
-  });
-  if (loginRes?.login?.result !== "Success") {
-    throw new Error(`Fandom login failed: ${loginRes?.login?.result || JSON.stringify(loginRes)}`);
-  }
-  console.log(`Logged in to Fandom as ${loginRes.login.lgusername}.`);
-
   // 4. Get CSRF edit token
   const csrfRes = await apiGet(jar, {
     action: "query",
@@ -209,14 +227,13 @@ async function main() {
     throw new Error("Could not obtain valid Fandom CSRF token.");
   }
 
-  // 5. Submit edit to Data:ItemData.json
+  // 5. Submit edit to Data:ItemData.json (preserving existing contentmodel)
   const editRes = await apiPost(jar, {
     action: "edit",
     title: PAGE_TITLE,
     text: newText,
     summary,
     bot: "1",
-    contentmodel: "json",
     token: csrfToken,
   });
 
