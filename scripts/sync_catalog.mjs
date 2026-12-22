@@ -2,6 +2,7 @@
 /**
  * Syncs the Shell Shockers item catalog from https://shellshock.io/js/shellshock.js,
  * asset manifest hashes from https://shellshock.io/rust/assets/manifest.json,
+ * custom item sound timestamps from https://shellshock.io/sound/sounds.json,
  * and pre-matched inventory angle/lighting presets, then encrypts into data/catalog.enc.json.
  *
  * Zero external dependencies — requires Node.js 18+.
@@ -20,6 +21,7 @@ const DATA_DIR = path.join(ROOT_DIR, "data");
 
 const SHELLSHOCK_JS_URL = "https://shellshock.io/js/shellshock.js";
 const MANIFEST_URL = "https://shellshock.io/rust/assets/manifest.json";
+const SOUNDS_JSON_URL = "https://shellshock.io/sound/sounds.json";
 const PRESETS_URL = "https://raw.githubusercontent.com/Buckdude/user-ids/refs/heads/main/skin";
 const USER_AGENT =
   "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
@@ -121,7 +123,70 @@ function extractCatalogArraySource(js) {
   throw new Error("Could not locate the item catalog array in shellshock.js");
 }
 
-function normalizeItem(raw, manifestFiles) {
+function resolveItemSounds(meshName, extraData, spritemap, lowerSpriteMap) {
+  if (!spritemap || !lowerSpriteMap) return null;
+
+  const lookup = (k) => {
+    if (!k) return null;
+    if (Object.hasOwn(spritemap, k)) return { key: k, ...spritemap[k] };
+    const hit = lowerSpriteMap.get(String(k).toLowerCase());
+    if (hit && Object.hasOwn(spritemap, hit)) return { key: hit, ...spritemap[hit] };
+    return null;
+  };
+
+  const results = [];
+  const seenKeys = new Set();
+  const add = (entry, label, filename) => {
+    if (!entry || seenKeys.has(entry.key)) return;
+    if (!Number.isFinite(entry.start) || !Number.isFinite(entry.end) || entry.end <= entry.start) return;
+    seenKeys.add(entry.key);
+    results.push({
+      key: entry.key,
+      label,
+      filename,
+      start: entry.start,
+      end: entry.end,
+    });
+  };
+
+  const baseName = meshName || extraData?.sound || "sound";
+
+  // 1. Explicit item_data.sound (used by many custom grenades & melees)
+  if (typeof extraData?.sound === "string" && extraData.sound.trim()) {
+    const s = extraData.sound.trim();
+    const direct = lookup(s);
+    if (direct) {
+      add(direct, "Custom Sound", `${baseName}.mp3`);
+    } else {
+      const a = lookup(`${s}_a`);
+      const b = lookup(`${s}_b`);
+      if (a) add(a, "Sound A", `${baseName}_a.mp3`);
+      if (b) add(b, "Sound B", `${baseName}_b.mp3`);
+    }
+  }
+
+  // 2. Match by meshName in spritemap
+  if (results.length === 0 && meshName) {
+    const fire = lookup(`${meshName}_fire`);
+    if (fire) {
+      add(fire, "Fire Sound", `${meshName}.mp3`);
+    } else {
+      const direct = lookup(meshName);
+      if (direct) {
+        add(direct, "Custom Sound", `${meshName}.mp3`);
+      } else {
+        const a = lookup(`${meshName}_a`);
+        const b = lookup(`${meshName}_b`);
+        if (a) add(a, "Sound A", `${meshName}_a.mp3`);
+        if (b) add(b, "Sound B", `${meshName}_b.mp3`);
+      }
+    }
+  }
+
+  return results.length > 0 ? results : null;
+}
+
+function normalizeItem(raw, manifestFiles, spritemap, lowerSpriteMap) {
   const data = raw.item_data && typeof raw.item_data === "object" ? raw.item_data : {};
   const meshName = typeof data.meshName === "string" ? data.meshName : null;
   const tags = Array.isArray(data.tags) ? data.tags.map(String) : [];
@@ -163,6 +228,10 @@ function normalizeItem(raw, manifestFiles) {
     }
   }
 
+  const sounds = isStamp
+    ? null
+    : resolveItemSounds(meshName, extraData, spritemap, lowerSpriteMap);
+
   return {
     id: Number(raw.id),
     name: String(raw.name ?? ""),
@@ -185,6 +254,7 @@ function normalizeItem(raw, manifestFiles) {
     assetHash,
     assetUrl,
     imageUrl,
+    sounds,
   };
 }
 
@@ -211,6 +281,20 @@ async function main() {
     console.warn(`Warning: could not fetch manifest.json (${err.message}); continuing without hashes.`);
   }
 
+  let spritemap = null;
+  let lowerSpriteMap = null;
+  try {
+    console.log(`Fetching ${SOUNDS_JSON_URL}...`);
+    const soundsData = JSON.parse(await fetchText(SOUNDS_JSON_URL));
+    spritemap = soundsData.spritemap || null;
+    if (spritemap) {
+      lowerSpriteMap = new Map(Object.keys(spritemap).map((k) => [k.toLowerCase(), k]));
+      console.log(`Loaded sounds.json (${Object.keys(spritemap).length} audio sprites)`);
+    }
+  } catch (err) {
+    console.warn(`Warning: could not fetch sounds.json (${err.message}); continuing without sound map.`);
+  }
+
   let presets = {};
   try {
     console.log(`Fetching matched angle presets from ${PRESETS_URL}...`);
@@ -230,8 +314,11 @@ async function main() {
   }
 
   const items = rawItems
-    .map((raw) => normalizeItem(raw, manifestFiles))
+    .map((raw) => normalizeItem(raw, manifestFiles, spritemap, lowerSpriteMap))
     .sort((a, b) => a.id - b.id);
+
+  const itemsWithSounds = items.filter((it) => Array.isArray(it.sounds) && it.sounds.length > 0).length;
+  console.log(`Matched custom sounds for ${itemsWithSounds} items.`);
 
   const byType = {};
   const byCategory = {};
@@ -268,6 +355,7 @@ async function main() {
       manifestVersion,
       totalItems: items.length,
       presetCount: Object.keys(presets).length,
+      itemsWithSounds,
       countsByType: byType,
       countsByCategory: byCategory,
       countsByUnlock: byUnlock,
@@ -279,7 +367,7 @@ async function main() {
   const encrypted = encryptString(JSON.stringify(payload), password);
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(encrypted, null, 2) + "\n", "utf8");
-  console.log(`Encrypted ${items.length} items + ${Object.keys(presets).length} presets -> data/catalog.enc.json`);
+  console.log(`Encrypted ${items.length} items (${itemsWithSounds} with sounds) + ${Object.keys(presets).length} presets -> data/catalog.enc.json`);
 }
 
 main().catch((err) => {
