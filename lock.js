@@ -1,10 +1,6 @@
-/**
- * Client-side AES-256-GCM + PBKDF2-HMAC-SHA256 (600,000 iterations) unlocker.
- * No password or password hash is stored anywhere in the repository.
- * Both data/app.enc.json and data/catalog.enc.json are decrypted strictly in memory.
- */
+import { WORKER_PROXY_URL } from "./config.js";
 
-const SESSION_KEY = "ss_wiki_vault_key_v1";
+const SESSION_KEY = "ss_wiki_staff_session_v1";
 
 const lockScreen = document.getElementById("lockScreen");
 const appRoot = document.getElementById("appRoot");
@@ -42,12 +38,7 @@ async function decryptEnvelope(envelope, password) {
   );
 
   const aesKey = await crypto.subtle.deriveKey(
-    {
-      name: "PBKDF2",
-      salt,
-      iterations,
-      hash: "SHA-256",
-    },
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
     baseKey,
     { name: "AES-GCM", length: 256 },
     false,
@@ -82,7 +73,7 @@ function clearError() {
 async function attemptUnlock(password, saveToSession) {
   clearError();
   unlockBtn.disabled = true;
-  unlockBtn.textContent = "Decrypting (PBKDF2-600k)…";
+  unlockBtn.textContent = "Unlocking…";
 
   try {
     const [appEnv, catalogEnv] = await Promise.all([
@@ -90,11 +81,8 @@ async function attemptUnlock(password, saveToSession) {
       fetchJson("data/catalog.enc.json"),
     ]);
 
-    const appJsonStr = await decryptEnvelope(appEnv, password);
-    const catalogJsonStr = await decryptEnvelope(catalogEnv, password);
-
-    const appBundle = JSON.parse(appJsonStr);
-    const catalogBundle = JSON.parse(catalogJsonStr);
+    const appBundle = JSON.parse(await decryptEnvelope(appEnv, password));
+    const catalogBundle = JSON.parse(await decryptEnvelope(catalogEnv, password));
 
     if (saveToSession) {
       sessionStorage.setItem(SESSION_KEY, password);
@@ -102,19 +90,16 @@ async function attemptUnlock(password, saveToSession) {
       sessionStorage.removeItem(SESSION_KEY);
     }
 
-    // Mount decrypted HTML
-    document.title = "Shell Shockers Wiki — Item Lookup";
     appRoot.innerHTML = appBundle.html;
     lockScreen.classList.add("hidden");
     appRoot.classList.remove("hidden");
 
-    // Provide secure runtime context for the decrypted module
     window.__SS_VAULT__ = {
       catalog: catalogBundle,
+      defaultWorkerProxy: (WORKER_PROXY_URL || "").trim(),
       reloadCatalog: async () => {
         const freshEnv = await fetchJson("data/catalog.enc.json");
-        const freshStr = await decryptEnvelope(freshEnv, password);
-        return JSON.parse(freshStr);
+        return JSON.parse(await decryptEnvelope(freshEnv, password));
       },
       lock: () => {
         sessionStorage.removeItem(SESSION_KEY);
@@ -123,7 +108,6 @@ async function attemptUnlock(password, saveToSession) {
       },
     };
 
-    // Dynamically execute decrypted ES module from an in-memory Blob URL
     const blob = new Blob([appBundle.js], { type: "text/javascript" });
     const blobUrl = URL.createObjectURL(blob);
     try {
@@ -138,12 +122,12 @@ async function attemptUnlock(password, saveToSession) {
     const isAuthErr = err?.name === "OperationError";
     showError(
       isAuthErr
-        ? `Invalid password. Please wait ${Math.round(delayMs / 1000)}s before retrying.`
-        : `Unlock error: ${err?.message || err}`
+        ? `Incorrect password. Try again in ${Math.round(delayMs / 1000)}s.`
+        : `Could not open: ${err?.message || err}`
     );
     await new Promise((r) => setTimeout(r, delayMs));
     unlockBtn.disabled = false;
-    unlockBtn.textContent = "Unlock Vault";
+    unlockBtn.textContent = "Unlock";
     passwordInput.focus();
     passwordInput.select();
   }
@@ -162,7 +146,6 @@ unlockForm.addEventListener("submit", (e) => {
   attemptUnlock(pwd, rememberTabCheck.checked);
 });
 
-// Auto-unlock if already unlocked in this tab session
 const saved = sessionStorage.getItem(SESSION_KEY);
 if (saved) {
   passwordInput.value = saved;

@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>Shell Shockers Wiki — Item Lookup (Locked)</title>
+  <title>Shell Shockers Wiki Staff — Item Lookup</title>
+  <link rel="icon" href="assets/wiki-staff-logo.png" type="image/png" />
   <link rel="stylesheet" href="styles.css" />
   <script type="importmap">
     {
@@ -16,23 +17,18 @@
   </script>
 </head>
 <body>
-  <!-- Encrypted Lock Gate (App UI & Catalog are AES-256-GCM encrypted until unlocked) -->
   <div id="lockScreen" class="lock-screen">
     <div class="lock-card">
-      <div class="lock-icon" aria-hidden="true">🔐</div>
-      <h1>Shell Shockers Wiki</h1>
+      <img src="assets/wiki-staff-logo.png" alt="Shell Shockers Wiki Staff" class="lock-logo" />
       <p class="lock-subtitle">Item Lookup &amp; Asset Downloader</p>
-      <p class="lock-desc">
-        This tool and its item database are encrypted with <strong>AES-256-GCM</strong>
-        (PBKDF2-SHA256, 600,000 iterations). Enter the staff password to decrypt in memory.
-      </p>
+      <p class="lock-desc">Staff access required. Enter the password to continue.</p>
 
       <form id="unlockForm" class="lock-form" autocomplete="off">
         <div class="pwd-wrap">
           <input
             id="passwordInput"
             type="password"
-            placeholder="Enter staff password"
+            placeholder="Enter password"
             required
             autofocus
             autocomplete="current-password"
@@ -46,7 +42,7 @@
         </label>
 
         <button type="submit" id="unlockBtn" class="btn btn-primary lock-submit">
-          Unlock Vault
+          Unlock
         </button>
 
         <div id="lockError" class="lock-error hidden" role="alert"></div>
@@ -54,7 +50,6 @@
     </div>
   </div>
 
-  <!-- Decrypted application mounts here -->
   <div id="appRoot" class="hidden"></div>
 
   <script type="module" src="lock.js"></script>
