@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+/**
+ * Syncs the Shell Shockers item catalog from https://shellshock.io/js/shellshock.js
+ * and asset manifest hashes from https://shellshock.io/rust/assets/manifest.json,
+ * then encrypts the result into data/catalog.enc.json with AES-256-GCM.
+ *
+ * Zero external dependencies — requires Node.js 18+.
+ * Usage: CATALOG_PASSWORD="your-password" node scripts/sync_catalog.mjs
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { encryptString, decryptString } from "./crypto_util.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "..");
+const DATA_DIR = path.join(ROOT_DIR, "data");
+
+const SHELLSHOCK_JS_URL = "https://shellshock.io/js/shellshock.js";
+const MANIFEST_URL = "https://shellshock.io/rust/assets/manifest.json";
+const USER_AGENT =
+  "Mozilla/5.0 (compatible; ShellShockWikiLookup/2.0; +https://github.com/)";
+
+const CLASS_NAMES = {
+  0: "Soldier",
+  1: "Scrambler",
+  2: "Free Ranger",
+  3: "Eggsploder",
+  4: "Whipper",
+  5: "Crackshot",
+  6: "Tri-Hard",
+};
+
+async function fetchText(url) {
+  const res = await fetch(url, {
+    headers: { "User-Agent": USER_AGENT },
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} fetching ${url}`);
+  }
+  return res.text();
+}
+
+function extractCatalogArraySource(js) {
+  const anchorRegex = /\[\{id:\d+,name:"[^"]+",price:/g;
+  let match;
+  while ((match = anchorRegex.exec(js)) !== null) {
+    const start = match.index;
+    const sample = js.slice(start, start + 500);
+    if (!sample.includes("item_type_id") || !sample.includes("item_data")) {
+      continue;
+    }
+
+    let depth = 0;
+    let inStr = null;
+    let esc = false;
+    for (let i = start; i < js.length; i++) {
+      const ch = js[i];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === inStr) {
+          inStr = null;
+        }
+      } else {
+        if (ch === '"' || ch === "'" || ch === "`") {
+          inStr = ch;
+        } else if (ch === "[") {
+          depth++;
+        } else if (ch === "]") {
+          depth--;
+          if (depth === 0) {
+            return js.slice(start, i + 1);
+          }
+        }
+      }
+    }
+  }
+  throw new Error("Could not locate the item catalog array in shellshock.js");
+}
+
+function normalizeItem(raw, manifestFiles) {
+  const data = raw.item_data && typeof raw.item_data === "object" ? raw.item_data : {};
+  const meshName = typeof data.meshName === "string" ? data.meshName : null;
+  const tags = Array.isArray(data.tags) ? data.tags.map(String) : [];
+  const isStamp = raw.item_type_id === 2;
+
+  let assetPath = null;
+  let assetHash = null;
+  let assetUrl = null;
+  let imageUrl = null;
+
+  if (isStamp) {
+    assetPath = `img/stamps/stamp-${raw.id}.webp`;
+    imageUrl = `https://shellshock.io/${assetPath}`;
+    assetUrl = imageUrl;
+  } else if (meshName) {
+    const itemKey = `items/${meshName}.glb`;
+    const modelKey = `models/${meshName}.glb`;
+    if (manifestFiles[itemKey]) {
+      assetPath = `rust/assets/${itemKey}`;
+      assetHash = manifestFiles[itemKey];
+    } else if (manifestFiles[modelKey]) {
+      assetPath = `rust/assets/${modelKey}`;
+      assetHash = manifestFiles[modelKey];
+    } else {
+      assetPath = `rust/assets/${itemKey}`;
+    }
+    assetUrl = `https://shellshock.io/${assetPath}${assetHash ? `?h=${assetHash}` : ""}`;
+  }
+
+  const classId =
+    raw.exclusive_for_class !== null && raw.exclusive_for_class !== undefined
+      ? Number(raw.exclusive_for_class)
+      : null;
+
+  const extraData = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (k !== "meshName" && k !== "tags") {
+      extraData[k] = v;
+    }
+  }
+
+  return {
+    id: Number(raw.id),
+    name: String(raw.name ?? ""),
+    meshName,
+    itemTypeId: Number(raw.item_type_id),
+    itemTypeName: String(raw.item_type_name ?? ""),
+    category: String(raw.category_name ?? ""),
+    classId,
+    className: classId !== null ? CLASS_NAMES[classId] ?? `Class ${classId}` : null,
+    tags,
+    price: typeof raw.price === "number" ? raw.price : null,
+    unlock: raw.unlock ?? data.unlock ?? null,
+    isAvailable: Boolean(raw.is_available),
+    activeProduct: raw.activeProduct !== undefined ? Boolean(raw.activeProduct) : null,
+    sku: Array.isArray(raw.sku) ? raw.sku : null,
+    align: raw.align ?? null,
+    extraData: Object.keys(extraData).length > 0 ? extraData : null,
+    assetType: isStamp ? "stamp" : meshName ? "glb" : "none",
+    assetPath,
+    assetHash,
+    assetUrl,
+    imageUrl,
+  };
+}
+
+async function main() {
+  const password = process.env.CATALOG_PASSWORD;
+  if (!password) {
+    console.error("Error: CATALOG_PASSWORD environment variable is required to encrypt data/catalog.enc.json.");
+    process.exit(1);
+  }
+
+  console.log(`Fetching ${SHELLSHOCK_JS_URL}...`);
+  const jsSource = await fetchText(SHELLSHOCK_JS_URL);
+  console.log(`Downloaded shellshock.js (${jsSource.length.toLocaleString()} bytes)`);
+
+  let manifestFiles = {};
+  let manifestVersion = null;
+  try {
+    console.log(`Fetching ${MANIFEST_URL}...`);
+    const manifest = JSON.parse(await fetchText(MANIFEST_URL));
+    manifestVersion = manifest.version ?? null;
+    manifestFiles = manifest.files ?? {};
+    console.log(`Loaded manifest v${manifestVersion} (${Object.keys(manifestFiles).length} assets)`);
+  } catch (err) {
+    console.warn(`Warning: could not fetch manifest.json (${err.message}); continuing without hashes.`);
+  }
+
+  const arraySource = extractCatalogArraySource(jsSource);
+  const rawItems = vm.runInNewContext(`(${arraySource})`, Object.create(null), {
+    timeout: 5000,
+  });
+
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new Error("Extracted catalog is empty or not an array");
+  }
+
+  const items = rawItems
+    .map((raw) => normalizeItem(raw, manifestFiles))
+    .sort((a, b) => a.id - b.id);
+
+  const byType = {};
+  const byCategory = {};
+  const byUnlock = {};
+  for (const item of items) {
+    byType[item.itemTypeName] = (byType[item.itemTypeName] || 0) + 1;
+    byCategory[item.category] = (byCategory[item.category] || 0) + 1;
+    const u = item.unlock || "unknown";
+    byUnlock[u] = (byUnlock[u] || 0) + 1;
+  }
+
+  const outPath = path.join(DATA_DIR, "catalog.enc.json");
+
+  // Avoid noisy Git commits if the item list hasn't actually changed
+  if (fs.existsSync(outPath)) {
+    try {
+      const existingEnv = JSON.parse(fs.readFileSync(outPath, "utf8"));
+      const existingPayload = JSON.parse(decryptString(existingEnv, password));
+      if (JSON.stringify(existingPayload.items) === JSON.stringify(items)) {
+        console.log(`Catalog unchanged (${items.length} items). Skipping re-encryption.`);
+        return;
+      }
+    } catch {
+      // Different password or format — proceed to write fresh encrypted catalog
+    }
+  }
+
+  const payload = {
+    meta: {
+      syncedAt: new Date().toISOString(),
+      sourceUrl: SHELLSHOCK_JS_URL,
+      manifestUrl: MANIFEST_URL,
+      manifestVersion,
+      totalItems: items.length,
+      countsByType: byType,
+      countsByCategory: byCategory,
+      countsByUnlock: byUnlock,
+    },
+    items,
+  };
+
+  const encrypted = encryptString(JSON.stringify(payload), password);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(encrypted, null, 2) + "\n", "utf8");
+  console.log(`Encrypted ${items.length} items -> data/catalog.enc.json`);
+}
+
+main().catch((err) => {
+  console.error("Sync failed:", err);
+  process.exit(1);
+});

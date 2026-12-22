@@ -1,0 +1,44 @@
+name: Auto-Sync Shell Shockers Catalog (Encrypted)
+
+on:
+  schedule:
+    # Auto-checks shellshock.io/js/shellshock.js every 6 hours
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Sync and encrypt catalog from shellshock.io/js/shellshock.js
+        env:
+          CATALOG_PASSWORD: ${{ secrets.CATALOG_PASSWORD }}
+        run: |
+          if [ -z "$CATALOG_PASSWORD" ]; then
+            echo "::error::Missing repository secret CATALOG_PASSWORD. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          node scripts/sync_catalog.mjs
+
+      - name: Commit updated encrypted catalog if changed
+        run: |
+          if git diff --quiet data/catalog.enc.json; then
+            echo "No catalog changes detected."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/catalog.enc.json
+          git commit -m "Auto-update encrypted Shell Shockers catalog"
+          git push
