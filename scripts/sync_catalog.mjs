@@ -395,7 +395,8 @@ async function main() {
       const samePresets = JSON.stringify(existingPayload.presets || {}) === JSON.stringify(presets);
       const sameMaps = JSON.stringify(existingPayload.maps || []) === JSON.stringify(maps);
       const sameProxies = JSON.stringify(existingPayload.proxies || []) === JSON.stringify(proxies);
-      if (sameItems && samePresets && sameMaps && sameProxies) {
+      const botPath = path.join(DATA_DIR, "items-bot.json");
+      if (sameItems && samePresets && sameMaps && sameProxies && fs.existsSync(botPath)) {
         console.log(`Catalog, maps & mirrors unchanged (${items.length} items, ${maps.length} maps, ${proxies.length} mirrors). Skipping.`);
         return;
       }
@@ -428,7 +429,24 @@ async function main() {
   const encrypted = encryptString(JSON.stringify(payload), password);
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(encrypted, null, 2) + "\n", "utf8");
-  console.log(`Encrypted ${items.length} items, ${maps.length} maps, ${proxies.length} mirrors -> data/catalog.enc.json`);
+
+  // Also write lightweight public item-only JSON for the Shell Wiki Discord Bot (/item command)
+  const botPayload = {
+    syncedAt: payload.meta.syncedAt,
+    items: items.map((it) => ({
+      id: it.id,
+      name: it.name,
+      category: it.category,
+      itemTypeName: it.itemTypeName,
+      price: it.price,
+      unlock: it.unlock,
+      isAvailable: it.isAvailable,
+      meshName: it.meshName,
+      imageUrl: it.imageUrl,
+    })),
+  };
+  fs.writeFileSync(path.join(DATA_DIR, "items-bot.json"), JSON.stringify(botPayload) + "\n", "utf8");
+  console.log(`Encrypted ${items.length} items, ${maps.length} maps, ${proxies.length} mirrors -> data/catalog.enc.json + data/items-bot.json`);
 }
 
 main().catch((err) => {
