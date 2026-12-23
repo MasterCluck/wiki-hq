@@ -63,7 +63,7 @@
   --accent: var(--ss-blue1);
   --green: var(--ss-green1);
   --vip: var(--ss-vip-pink);
-  --premium: var(--ss-yolk);
+  --premium: var(--ss-premium-dark-green);
   --danger: var(--ss-red-bright);
   --radius: 12px;
   --radius-sm: 8px;
@@ -501,6 +501,8 @@ code, pre {
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  width: 100%;
   gap: 8px;
   transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
   position: relative;
@@ -515,6 +517,8 @@ code, pre {
 }
 
 .card-thumb {
+  width: 100%;
+  flex-shrink: 0;
   aspect-ratio: 1 / 1;
   border-radius: var(--radius-sm);
   background: radial-gradient(circle at 50% 40%, var(--ss-blue4) 0%, var(--ss-adblocker-text) 100%);
@@ -599,8 +603,9 @@ code, pre {
 }
 
 .badge-premium {
-  background: var(--premium);
-  color: var(--ss-adblocker-text);
+  background: var(--ss-premium-dark-green);
+  color: var(--ss-white);
+  border: 1px solid var(--ss-green1);
 }
 
 .badge-default {
@@ -1071,7 +1076,8 @@ code, pre {
 
 .ref-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  align-items: start;
   gap: 12px;
 }
 
@@ -1087,10 +1093,10 @@ code, pre {
 
 .ref-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 10px;
+  flex-wrap: nowrap;
 }
 
 .ref-card-title {
@@ -1122,8 +1128,10 @@ code, pre {
   color: var(--accent);
   text-decoration: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.8rem;
-  word-break: break-all;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  min-width: 0;
 }
 
 .ref-link-row > a:hover {
@@ -1226,6 +1234,8 @@ code, pre {
 .pill-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 0.7rem;
@@ -1511,4 +1521,11 @@ a.btn-green,
 a.btn-green:hover {
   color: var(--ss-adblocker-text);
   text-decoration: none;
+}
+
+/* Hide duplicate browser-native search clear icon */
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
 }
